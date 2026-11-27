@@ -85,134 +85,163 @@ function drawMare(P, now){
   let ux = sub(P[263], P[33]); if (ux.x < 0) ux = { x: -ux.x, y: -ux.y };
   const L = Math.hypot(ux.x, ux.y); ux = { x: ux.x / L, y: ux.y / L };
   const uy = { x: -ux.y, y: ux.x };                        // hacia abajo de la cara
+  const ang = Math.atan2(ux.y, ux.x);
   const F = Math.hypot(P[454].x - P[234].x, P[454].y - P[234].y); // ancho de la cara
   const loc = q => { const d = sub(q, o); return { u: dot(d, ux), v: dot(d, uy) }; };
   const wld = (u, v) => ({ x: o.x + ux.x * u + uy.x * v, y: o.y + ux.y * u + uy.y * v });
-  const E = clamp01(presence), p = E;
+  const p = clamp01(presence);
+  const cN = loc(P[1]);                                     // punta de la nariz
 
-  // contorno de caballo: el óvalo de la cara estirado hacia abajo (hocico) y un poco hacia arriba
+  // Forma de cabeza de caballo, SIEMPRE del mismo tamaño (no depende de la animación):
+  // óvalo de la cara agrandado para tapar la cabeza, estirado hacia abajo en hocico.
+  const STRETCH = 1.15;
   const horse = OVAL.map(i => {
     let { u, v } = loc(P[i]);
-    if (v > -0.15 * F){ const k = v + 0.15 * F, kk = k / (0.5 * F); v += k * 1.1 * E; u *= 1 - 0.35 * Math.min(1, kk) * E;
-      const mw = 0.26 * F * E * clamp01((kk - 0.45) / 0.4); if (u !== 0 && Math.abs(u) < mw) u = Math.sign(u) * mw; }
-    else if (v < -0.55 * F){ v -= (-0.55 * F - v) * 0.3 * E; u *= 1 + 0.06 * E; }
+    u = cN.u + (u - cN.u) * 1.14; v = cN.v + (v - cN.v) * 1.1;
+    if (v > -0.15 * F){
+      const k = v + 0.15 * F, kk = k / (0.5 * F);
+      v += k * STRETCH; u *= 1 - 0.3 * Math.min(1, kk);
+      const mw = 0.27 * F * clamp01((kk - 0.45) / 0.4); if (u !== 0 && Math.abs(u) < mw) u = Math.sign(u) * mw;
+    } else if (v < -0.55 * F){ v -= (-0.55 * F - v) * 0.25; }
     return wld(u, v);
   });
-  const vB = Math.max(...horse.map(q => loc(q).v));        // fondo del hocico
-  const vT = Math.min(...horse.map(q => loc(q).v));        // tope de la frente
-  const face = OVAL.map(i => lerp(P[i], P[1], 0.1));        // cara real un poco achicada
+  const vB = Math.max(...horse.map(q => loc(q).v));
+  const vT = Math.min(...horse.map(q => loc(q).v));
 
-  // aparece desde la boca: recorte que crece hacia arriba y hacia el hocico
+  // aparece desde la boca: solo el recorte se anima, la máscara no cambia de tamaño
   ctx.save();
-  const top = -p * (-vT + 1.0 * F) - 0.05 * F, bot = 0.15 * F + p * (vB + 0.4 * F);
+  const e = p * p * (3 - 2 * p);
+  const top = -0.05 * F - e * (-vT + 0.9 * F), bot = 0.12 * F + e * (vB + 0.3 * F);
   const r = [wld(-3 * F, top), wld(3 * F, top), wld(3 * F, bot), wld(-3 * F, bot)];
   ctx.beginPath(); ctx.moveTo(r[0].x, r[0].y); r.slice(1).forEach(q => ctx.lineTo(q.x, q.y)); ctx.closePath(); ctx.clip();
   ctx.lineJoin = "round"; ctx.lineCap = "round";
 
-  // 1) RESPLANDOR FLÚOR que tapa los contornos (crece cuando hablas)
-  const g = (0.75 + 0.25 * glowPulse) * E;
+  // 1) resplandor flúor que tapa los contornos (como luz negra rebotando)
+  const g = (0.7 + 0.3 * glowPulse);
   smoothPath(ctx, horse);
-  ctx.shadowColor = C.neon;
-  ctx.globalAlpha = 0.22 * g; ctx.shadowBlur = 0.3 * F; ctx.lineWidth = 0.55 * F; ctx.strokeStyle = C.neon; ctx.stroke();
-  ctx.globalAlpha = 0.6 * g;  ctx.shadowBlur = 0.18 * F; ctx.lineWidth = 0.3 * F; ctx.stroke();
-  ctx.globalAlpha = 1;        ctx.shadowBlur = 0.08 * F; ctx.lineWidth = 0.12 * F; ctx.strokeStyle = "#f4ffb0"; ctx.stroke();
-  ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+  ctx.shadowColor = C.neon; ctx.strokeStyle = C.neon;
+  ctx.globalAlpha = 0.25 * g; ctx.shadowBlur = 0.35 * F; ctx.lineWidth = 0.5 * F; ctx.stroke();
+  ctx.globalAlpha = 0.6 * g;  ctx.shadowBlur = 0.2 * F;  ctx.lineWidth = 0.22 * F; ctx.stroke();
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0;
 
-  // 2) orejas
+  // 2) orejas con volumen
   for (const [hi, s] of [[OVAL.indexOf(103), -1], [OVAL.indexOf(332), 1]]){
-    const b = loc(horse[hi]); const wob = Math.sin(t * 3 + s) * 0.03 * F;
-    const base1 = wld(b.u - s * 0.1 * F, b.v + 0.04 * F), base2 = wld(b.u + s * 0.16 * F, b.v + 0.12 * F);
-    const tip = wld(b.u + s * 0.12 * F + wob, b.v - (0.6 * F) * E - 0.05 * F);
-    const ctl = wld(b.u + s * 0.3 * F, b.v - 0.3 * F);
-    ctx.beginPath(); ctx.moveTo(base1.x, base1.y); ctx.quadraticCurveTo(lerp(base1, tip, .5).x - s * ux.x * 0.08 * F, lerp(base1, tip, .5).y, tip.x, tip.y);
-    ctx.quadraticCurveTo(ctl.x, ctl.y, base2.x, base2.y); ctx.closePath();
-    ctx.shadowColor = C.neon; ctx.shadowBlur = 0.12 * F; ctx.fillStyle = C.blue; ctx.fill();
-    ctx.lineWidth = 0.025 * F; ctx.strokeStyle = C.neon; ctx.stroke(); ctx.shadowBlur = 0;
-    const in1 = lerp(lerp(base1, base2, .5), tip, 0.15), in2 = lerp(lerp(base1, base2, .5), tip, 0.8);
-    ctx.beginPath(); ctx.moveTo(in1.x, in1.y); ctx.lineTo(in2.x, in2.y); ctx.lineWidth = 0.05 * F; ctx.stroke();
+    const b = loc(horse[hi]); const wob = Math.sin(t * 2.2 + s) * 0.02 * F;
+    const base1 = wld(b.u - s * 0.1 * F, b.v + 0.06 * F), base2 = wld(b.u + s * 0.17 * F, b.v + 0.14 * F);
+    const tip = wld(b.u + s * 0.1 * F + wob, b.v - 0.62 * F);
+    const c1 = wld(b.u - s * 0.06 * F, b.v - 0.3 * F), c2 = wld(b.u + s * 0.3 * F, b.v - 0.25 * F);
+    const ear = new Path2D(); ear.moveTo(base1.x, base1.y); ear.quadraticCurveTo(c1.x, c1.y, tip.x, tip.y); ear.quadraticCurveTo(c2.x, c2.y, base2.x, base2.y); ear.closePath();
+    const eg = ctx.createLinearGradient(base1.x, base1.y, base2.x, base2.y);
+    eg.addColorStop(0, C.blueHi); eg.addColorStop(0.5, C.blue); eg.addColorStop(1, C.blueDeep);
+    ctx.fillStyle = eg; ctx.fill(ear);
+    // concavidad interior oscura
+    const ic = lerp(lerp(base1, base2, 0.5), tip, 0.38);
+    ctx.save(); ctx.clip(ear);
+    const ig = ctx.createRadialGradient(ic.x, ic.y, 0, ic.x, ic.y, 0.22 * F);
+    ig.addColorStop(0, "rgba(10,4,60,.85)"); ig.addColorStop(1, "rgba(10,4,60,0)");
+    ctx.fillStyle = ig; ctx.fillRect(ic.x - F, ic.y - F, 2 * F, 2 * F);
+    ctx.restore();
+    // borde iluminado por la luz flúor
+    ctx.globalAlpha = 0.8; ctx.strokeStyle = C.neon; ctx.lineWidth = 0.012 * F; ctx.shadowColor = C.neon; ctx.shadowBlur = 0.05 * F; ctx.stroke(ear); ctx.globalAlpha = 1; ctx.shadowBlur = 0;
   }
 
-  // 3) cabeza azul UV
-  const a1 = wld(-0.6 * F, 0), a2 = wld(0.6 * F, 0);
-  const grad = ctx.createLinearGradient(a1.x, a1.y, a2.x, a2.y);
-  grad.addColorStop(0, C.blueDeep); grad.addColorStop(0.3, C.blue); grad.addColorStop(0.5, C.blueHi); grad.addColorStop(0.7, C.blue); grad.addColorStop(1, C.blueDeep);
-  smoothPath(ctx, horse); ctx.fillStyle = grad; ctx.fill();
-
-  // 4) tu cara se mezcla dentro de la máscara (se ven tus ojos, nariz y boca teñidos de azul)
+  // 3) piel: tu cara (y la parte de abajo estirada) va dentro de la máscara
   mctx.clearRect(0, 0, W, H);
-  mctx.save(); mctx.translate(-5000, 0); mctx.shadowOffsetX = 5000; mctx.shadowColor = "#000"; mctx.shadowBlur = 0.12 * F;
-  smoothPath(mctx, face); mctx.fillStyle = "#000"; mctx.fill(); mctx.restore();
+  mctx.save(); mctx.translate(-5000, 0); mctx.shadowOffsetX = 5000; mctx.shadowColor = "#000"; mctx.shadowBlur = 0.06 * F;
+  smoothPath(mctx, horse); mctx.fillStyle = "#000"; mctx.fill(); mctx.restore();
   lctx.globalCompositeOperation = "source-over"; lctx.clearRect(0, 0, W, H);
   lctx.drawImage(frameC, 0, 0);
+  // parte de abajo (boca y mentón) estirada hacia el hocico
+  lctx.save();
+  const vc = loc(P[17]).v + 0.03 * F;                       // debajo del labio inferior: la boca no se deforma
+  const cut = wld(0, vc);
+  lctx.beginPath();
+  const q1 = wld(-3 * F, vc), q2 = wld(3 * F, vc), q3 = wld(3 * F, 4 * F), q4 = wld(-3 * F, 4 * F);
+  lctx.moveTo(q1.x, q1.y); lctx.lineTo(q2.x, q2.y); lctx.lineTo(q3.x, q3.y); lctx.lineTo(q4.x, q4.y); lctx.closePath(); lctx.clip();
+  lctx.translate(cut.x, cut.y); lctx.rotate(ang); lctx.scale(1, 1 + STRETCH * 0.85); lctx.rotate(-ang); lctx.translate(-cut.x, -cut.y);
+  lctx.drawImage(frameC, 0, 0);
+  lctx.restore();
   lctx.globalCompositeOperation = "destination-in"; lctx.drawImage(maskC, 0, 0);
-  ctx.globalCompositeOperation = "luminosity"; ctx.globalAlpha = 0.85 * E; ctx.drawImage(layC, 0, 0);
+
+  // base azul de la máscara con volumen (claro al centro, oscuro a los costados)
+  const a1 = wld(-0.75 * F, 0), a2 = wld(0.75 * F, 0);
+  const grad = ctx.createLinearGradient(a1.x, a1.y, a2.x, a2.y);
+  grad.addColorStop(0, "#0c0880"); grad.addColorStop(0.28, C.blue); grad.addColorStop(0.5, "#6f86ff"); grad.addColorStop(0.72, C.blue); grad.addColorStop(1, "#0c0880");
+  smoothPath(ctx, horse); ctx.fillStyle = grad; ctx.fill();
+  // textura real: luminosidad de tu piel sobre el azul
+  ctx.globalCompositeOperation = "luminosity"; ctx.globalAlpha = 0.9; ctx.drawImage(layC, 0, 0);
+  // devuelve el tono UV saturado
+  ctx.globalCompositeOperation = "color"; ctx.globalAlpha = 0.55; smoothPath(ctx, horse); ctx.fillStyle = C.blue; ctx.fill();
   ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
 
-  // 5) boca de caballo: interior oscuro + dientes grandes cuando abres la boca
-  if (jaw > 0.12){
-    const inner = [...LIP_IN_UP.map(i => P[i]), ...LIP_IN_LO.slice(1, -1).map(i => P[i])];
-    smoothPath(ctx, inner); ctx.fillStyle = C.mouth; ctx.fill();
-    ctx.save(); smoothPath(ctx, inner); ctx.clip();
-    const th = 0.075 * F;
-    for (const [pts, dir] of [[[81, 82, 13, 312, 311], 1], [[178, 87, 14, 317, 402], -1]]){
-      ctx.fillStyle = C.teeth;
-      for (const i of pts){
-        const c = add(P[i], uy, dir * th * 0.5);
-        ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(Math.atan2(ux.y, ux.x));
-        ctx.beginPath(); ctx.roundRect(-0.03 * F, -th / 2, 0.06 * F, th, 0.012 * F); ctx.fill(); ctx.restore();
-      }
-    }
+  // 4) sombreado de volumen: sombras en los costados y bajo los pómulos, brillo en la caña nasal
+  ctx.save(); smoothPath(ctx, horse); ctx.clip();
+  ctx.globalCompositeOperation = "multiply";
+  ctx.save(); ctx.translate(-5000, 0); ctx.shadowOffsetX = 5000;
+  ctx.shadowColor = "rgba(8,2,50,.75)"; ctx.shadowBlur = 0.18 * F; ctx.lineWidth = 0.14 * F; ctx.strokeStyle = "#000";
+  smoothPath(ctx, horse); ctx.stroke(); ctx.restore();
+  for (const s of [-1, 1]){
+    const c = wld(s * 0.34 * F, 0.15 * F);
+    const sg = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, 0.32 * F);
+    sg.addColorStop(0, "rgba(20,10,90,.55)"); sg.addColorStop(1, "rgba(20,10,90,0)");
+    ctx.fillStyle = sg; ctx.fillRect(c.x - F, c.y - F, 2 * F, 2 * F);
+  }
+  ctx.globalCompositeOperation = "screen";
+  const n0 = P[168], n1 = wld(0, vB - 0.3 * F);
+  const hg = ctx.createLinearGradient(wld(-0.12 * F, 0).x, wld(-0.12 * F, 0).y, wld(0.12 * F, 0).x, wld(0.12 * F, 0).y);
+  hg.addColorStop(0, "rgba(120,140,255,0)"); hg.addColorStop(0.5, "rgba(150,170,255,.45)"); hg.addColorStop(1, "rgba(120,140,255,0)");
+  ctx.strokeStyle = hg; ctx.lineWidth = 0.22 * F; ctx.beginPath(); ctx.moveTo(n0.x, n0.y); ctx.lineTo(n1.x, n1.y); ctx.stroke();
+  // brillo del hocico
+  const mz = wld(0, vB - 0.22 * F);
+  const mg = ctx.createRadialGradient(mz.x, mz.y, 0, mz.x, mz.y, 0.3 * F);
+  mg.addColorStop(0, "rgba(140,160,255,.35)"); mg.addColorStop(1, "rgba(140,160,255,0)");
+  ctx.fillStyle = mg; ctx.fillRect(mz.x - F, mz.y - F, 2 * F, 2 * F);
+  ctx.restore();
+  ctx.globalCompositeOperation = "source-over";
+
+  // 5) fosas nasales realistas (comas oscuras con sombra)
+  for (const s of [-1, 1]){
+    const n = wld(s * 0.17 * F, vB - 0.2 * F);
+    ctx.save(); ctx.translate(n.x, n.y); ctx.rotate(ang); ctx.scale(s, 1);
+    const ng = ctx.createRadialGradient(0.01 * F, 0.01 * F, 0, 0, 0, 0.08 * F);
+    ng.addColorStop(0, "rgba(4,0,25,.95)"); ng.addColorStop(0.6, "rgba(8,2,45,.7)"); ng.addColorStop(1, "rgba(8,2,45,0)");
+    ctx.beginPath(); ctx.moveTo(-0.02 * F, -0.07 * F);
+    ctx.bezierCurveTo(0.06 * F, -0.06 * F, 0.07 * F, 0.04 * F, 0.02 * F, 0.06 * F);
+    ctx.bezierCurveTo(-0.03 * F, 0.07 * F, -0.05 * F, 0.02 * F, -0.01 * F, -0.01 * F);
+    ctx.closePath(); ctx.fillStyle = ng; ctx.fill();
+    ctx.globalAlpha = 0.5; ctx.strokeStyle = "rgba(170,185,255,.8)"; ctx.lineWidth = 0.008 * F; ctx.stroke(); ctx.globalAlpha = 1;
     ctx.restore();
   }
-  // contorno neón de los labios
-  ctx.strokeStyle = C.neon; ctx.lineWidth = 0.018 * F; ctx.shadowColor = C.neon; ctx.shadowBlur = 0.05 * F;
-  smoothPath(ctx, [...LIP_IN_UP.map(i => P[i]), ...LIP_IN_LO.slice(1, -1).map(i => P[i])]); ctx.stroke();
 
-  // 6) ojos con forma de almendra de caballo
-  for (const [eye, outer, s] of [[EYE_A, 33, -1], [EYE_B, 263, 1]]){
-    const pts = eye.map(i => P[i]);
-    smoothPath(ctx, pts); ctx.lineWidth = 0.028 * F; ctx.stroke();
-    const e = loc(P[outer]);
-    const tail = wld(e.u + s * 0.13 * F, e.v - 0.06 * F);
-    ctx.beginPath(); ctx.moveTo(P[outer].x, P[outer].y); ctx.lineTo(tail.x, tail.y); ctx.stroke();
-    // ceja curva
-    const b0 = wld(e.u - s * 0.18 * F, e.v - 0.1 * F), b1 = wld(e.u + s * 0.02 * F, e.v - 0.2 * F), b2 = wld(e.u + s * 0.12 * F, e.v - 0.1 * F);
-    ctx.beginPath(); ctx.moveTo(b0.x, b0.y); ctx.quadraticCurveTo(b1.x, b1.y, b2.x, b2.y); ctx.stroke();
+  // 6) pintura flúor sobre la piel, fina e irregular (como las máscaras pintadas a mano)
+  ctx.save(); smoothPath(ctx, horse); ctx.clip();
+  ctx.globalCompositeOperation = "screen";
+  ctx.fillStyle = C.neon; ctx.strokeStyle = C.neon; ctx.shadowColor = C.neon; ctx.shadowBlur = 0.03 * F;
+  const rnd = i => (Math.sin(i * 12.9898) * 43758.5453) % 1;  // irregularidad fija
+  for (const [outer, s] of [[33, -1], [263, 1]]){
+    const e0 = loc(P[outer]); const st = wld(e0.u + s * 0.04 * F, e0.v + 0.1 * F), en = wld(s * 0.2 * F, vB - 0.35 * F);
+    for (let i = 0; i < 9; i++){ const k = i / 8, q = add(lerp(st, en, k), ux, s * Math.sin(k * Math.PI) * 0.06 * F);
+      ctx.globalAlpha = 0.75 + 0.25 * Math.abs(rnd(i + s)); ctx.beginPath(); ctx.arc(q.x, q.y, (0.009 + 0.004 * Math.abs(rnd(i * 3 + s))) * F, 0, 7); ctx.fill(); }
+    const z = loc(P[s < 0 ? 50 : 280]); ctx.lineWidth = 0.011 * F; ctx.globalAlpha = 0.85; ctx.beginPath();
+    for (let i = 0; i <= 5; i++){ const q = wld(z.u + s * (i * 0.022 * F - 0.04 * F), z.v - 0.02 * F + i * 0.032 * F + (i % 2 ? -0.025 : 0.025) * F); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); }
+    ctx.stroke();
   }
+  ctx.globalAlpha = 0.8;
+  const ridge = [P[9], P[168], P[6], P[197], P[195]];
+  for (let i = 0; i < ridge.length; i++){ const q = ridge[i]; ctx.beginPath(); ctx.arc(q.x, q.y, 0.009 * F, 0, 7); ctx.fill(); }
+  ctx.restore();
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0; ctx.globalCompositeOperation = "source-over";
 
-  // 7) decoración flúor: puntos, rayitas y zigzags (como en las máscaras de los shows)
-  ctx.fillStyle = C.neon; const dotR = 0.017 * F;
-  const nos = [wld(-0.16 * F, vB - 0.2 * F), wld(0.16 * F, vB - 0.2 * F)];
-  const ridge = [P[168], P[6], P[197], P[195], P[5], wld(0, vB - 0.35 * F)];
-  for (let i = 0; i < ridge.length - 1; i++) for (const k of [0, 0.5]){ const q = lerp(ridge[i], ridge[i + 1], k); ctx.beginPath(); ctx.arc(q.x, q.y, dotR, 0, 7); ctx.fill(); }
-  const fT = loc(P[10]);
-  for (let i = 1; i <= 3; i++){ const q = wld(0, fT.v + i * 0.08 * F); ctx.beginPath(); ctx.arc(q.x, q.y, dotR, 0, 7); ctx.fill(); }
-  for (const [outer, n, s] of [[33, nos[0], -1], [263, nos[1], 1]]){
-    const e = loc(P[outer]); const st = wld(e.u + s * 0.02 * F, e.v + 0.12 * F);
-    for (let i = 0; i < 10; i++){ const k = i / 9; const q = lerp(st, n, k); const bow = add(q, ux, s * Math.sin(k * Math.PI) * 0.07 * F); ctx.beginPath(); ctx.arc(bow.x, bow.y, dotR, 0, 7); ctx.fill(); }
-    // zigzag en la mejilla
-    const z = loc(P[s < 0 ? 50 : 280]); ctx.beginPath();
-    for (let i = 0; i <= 6; i++){ const q = wld(z.u + s * (i * 0.025 * F - 0.05 * F), z.v - 0.08 * F + i * 0.04 * F + (i % 2 ? -0.035 : 0.035) * F); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); }
-    ctx.lineWidth = 0.022 * F; ctx.stroke();
-    // rayitas en el hocico
-    for (let i = 0; i < 3; i++){ const a = wld(s * 0.24 * F, 0.12 * F * E + i * 0.09 * F), b = wld(s * 0.33 * F, 0.16 * F * E + i * 0.09 * F); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
-  }
-  // fosas nasales en la punta del hocico
-  for (const n of nos){ ctx.save(); ctx.translate(n.x, n.y); ctx.rotate(Math.atan2(ux.y, ux.x)); ctx.beginPath(); ctx.ellipse(0, 0, 0.045 * F, 0.065 * F + jaw * 0.01 * F, 0, 0, 7); ctx.fillStyle = "#0a0636"; ctx.fill(); ctx.lineWidth = 0.024 * F; ctx.stroke(); ctx.restore(); }
-  ctx.fillStyle = C.neon;
-  for (let i = -2; i <= 2; i++){ const q = wld(i * 0.07 * F, vB - 0.07 * F); ctx.beginPath(); ctx.arc(q.x, q.y, dotR, 0, 7); ctx.fill(); }
-
-  // 8) crin / mechón entre las orejas
-  const cols = [C.neon, C.violet, C.blueHi, C.neon, C.violet];
-  ctx.lineWidth = 0.06 * F;
-  const vTop = vT + 0.02 * F;
-  cols.forEach((col, i) => {
-    const u0 = (i - 2) * 0.06 * F, sw = Math.sin(t * 2.5 + i) * 0.04 * F;
-    const s0 = wld(u0 * 0.5, vTop - 0.12 * F * E), c1 = wld(u0 + 0.15 * F + sw, vTop + 0.1 * F), e0 = wld(u0 * 1.2 + 0.05 * F + sw, vTop + 0.32 * F);
-    ctx.strokeStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 0.06 * F;
+  // 7) crin realista: muchos pelos finos entre las orejas
+  ctx.save(); ctx.globalCompositeOperation = "screen";
+  for (let i = 0; i < 40; i++){
+    const k = i / 39, u0 = (k - 0.5) * 0.36 * F, sw = Math.sin(t * 1.8 + k * 6) * 0.025 * F;
+    const s0 = wld(u0, vT - 0.08 * F), c1 = wld(u0 + 0.12 * F + sw, vT + 0.08 * F), e0 = wld(u0 * 1.4 + 0.1 * F + sw * 2, vT + (0.22 + 0.12 * Math.abs(rnd(i))) * F);
+    ctx.strokeStyle = i % 5 === 0 ? "rgba(215,255,46,.55)" : (i % 2 ? "rgba(155,92,255,.55)" : "rgba(120,140,255,.6)");
+    ctx.lineWidth = (0.006 + 0.006 * Math.abs(rnd(i * 7))) * F;
     ctx.beginPath(); ctx.moveTo(s0.x, s0.y); ctx.quadraticCurveTo(c1.x, c1.y, e0.x, e0.y); ctx.stroke();
-  });
-  ctx.shadowBlur = 0;
+  }
+  ctx.restore();
   ctx.restore();
 }
 
@@ -220,7 +249,7 @@ function drawMare(P, now){
 function update(open, now){
   const talking = open > 0.16 || ALWAYS;
   if (talking) lastTalk = now;
-  const target = (now - lastTalk < 1400) ? 1 : 0;
+  const target = (now - lastTalk < 2500) ? 1 : 0;
   presence += (target - presence) * (target ? 0.1 : 0.07);
   jaw += (clamp01((open - 0.05) / 0.5) - jaw) * 0.5;
   glowPulse += (clamp01(open * 2.2) - glowPulse) * 0.3;
