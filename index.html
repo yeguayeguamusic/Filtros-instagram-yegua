@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Filtro Yegua Yegua</title>
+<style>
+  :root{
+    --uv:#1a10c8; --uv-deep:#0b0640; --neon:#d7ff2e; --pink:#ff2d8f; --ink:#f4f1ff;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;background:var(--uv-deep);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
+  main{min-height:100%;display:flex;flex-direction:column;align-items:center;gap:14px;padding:16px}
+  h1{margin:0;font-size:22px;letter-spacing:.06em;text-transform:uppercase;color:var(--neon);text-shadow:0 0 12px var(--neon)}
+  .stage{position:relative;width:min(92vw,calc((100vh - 170px)*9/16));aspect-ratio:9/16;border-radius:18px;overflow:hidden;box-shadow:0 0 0 2px var(--uv),0 0 40px #3b2bff88;background:#000}
+  canvas{width:100%;height:100%;display:block}
+  .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;font-size:16px;background:#0b0640cc}
+  .msg[hidden]{display:none}
+  .bar{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+  button{font:600 15px system-ui,sans-serif;padding:10px 16px;border-radius:999px;border:2px solid var(--neon);background:transparent;color:var(--neon);cursor:pointer}
+  button:hover,button:focus-visible{background:var(--neon);color:var(--uv-deep);outline:none}
+  button.rec{border-color:var(--pink);color:var(--pink)}
+  button.rec.on{background:var(--pink);color:#fff}
+  .hint{font-family:var(--mono);font-size:12px;opacity:.75;text-align:center;max-width:520px}
+  a.dl{color:var(--neon)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Yegua Yegua</h1>
+  <div class="stage">
+    <canvas id="c" width="720" height="1280"></canvas>
+    <div class="msg" id="msg">Cargando… (permite el acceso a la cámara)</div>
+  </div>
+  <div class="bar">
+    <button id="rec" class="rec" disabled>● Grabar video</button>
+    <button id="demo">Ver demo sin cámara</button>
+  </div>
+  <div class="hint" id="hint">Habla (abre la boca) y la yegua sale desde tu boca. Graba y sube el video a Reels o Historias.</div>
+  <div id="out"></div>
+</main>
+
+<script type="module">
+import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const W = 720, H = 1280;
+const cv = document.getElementById("c");
+const ctx = cv.getContext("2d");
+const msg = document.getElementById("msg");
+const video = document.createElement("video");
+video.playsInline = true; video.muted = true;
+
+let landmarker = null, stream = null, demo = new URLSearchParams(location.search).has("demo");
+let presence = 0, lastTalk = -1e9, jaw = 0;
+const sparks = [];
+
+// ---------- Colores tomados de las máscaras en vivo (luz negra) ----------
+const C = {
+  blueHi: "#8fa2ff", blue: "#3a46ff", blueDeep: "#1711b8",
+  neon: "#d7ff2e", pink: "#ff2d8f", mouth: "#2a0640", teeth: "#e8f0ff"
+};
+
+// ---------- Dibujo de la yegua (unidades: 1 = ancho de la cara; y=0 en el labio superior) ----------
+function headPath(){
+  const p = new Path2D();
+  p.moveTo(-0.27, 0.02);
+  p.bezierCurveTo(-0.36, -0.02, -0.36, -0.35, -0.33, -0.6);   // hocico
+  p.bezierCurveTo(-0.31, -0.85, -0.42, -1.1, -0.44, -1.35);   // mejilla
+  p.bezierCurveTo(-0.46, -1.6, -0.36, -1.8, 0, -1.84);        // frente
+  p.bezierCurveTo(0.36, -1.8, 0.46, -1.6, 0.44, -1.35);
+  p.bezierCurveTo(0.42, -1.1, 0.31, -0.85, 0.33, -0.6);
+  p.bezierCurveTo(0.36, -0.35, 0.36, -0.02, 0.27, 0.02);
+  p.quadraticCurveTo(0, 0.1, -0.27, 0.02);
+  p.closePath();
+  return p;
+}
+const HEAD = headPath();
+
+function glow(color, blur){ ctx.shadowColor = color; ctx.shadowBlur = blur; }
+
+function drawMare(open, t){
+  const jy = 0.06 + open * 0.38;          // cuánto baja la mandíbula
+  ctx.lineJoin = "round"; ctx.lineCap = "round";
+
+  // orejas
+  for (const s of [-1, 1]){
+    ctx.save(); ctx.scale(s, 1);
+    const wob = Math.sin(t * 3 + s) * 0.02;
+    ctx.beginPath();
+    ctx.moveTo(0.22, -1.74); ctx.quadraticCurveTo(0.36 + wob, -2.05, 0.3 + wob, -2.22);
+    ctx.quadraticCurveTo(0.42, -1.95, 0.4, -1.58); ctx.closePath();
+    glow(C.blue, 18); ctx.fillStyle = C.blue; ctx.fill();
+    ctx.shadowBlur = 0; ctx.lineWidth = 0.022; ctx.strokeStyle = C.neon;
+    ctx.beginPath(); ctx.moveTo(0.29, -1.78); ctx.quadraticCurveTo(0.34 + wob, -1.98, 0.31 + wob, -2.08); ctx.stroke();
+    ctx.restore();
+  }
+
+  // mandíbula inferior + boca
+  ctx.beginPath();
+  ctx.moveTo(-0.25, 0); ctx.bezierCurveTo(-0.28, jy * 0.6, -0.22, jy + 0.13, 0, jy + 0.16);
+  ctx.bezierCurveTo(0.22, jy + 0.13, 0.28, jy * 0.6, 0.25, 0); ctx.closePath();
+  glow(C.blue, 16); ctx.fillStyle = C.blueDeep; ctx.fill(); ctx.shadowBlur = 0;
+  ctx.beginPath(); ctx.ellipse(0, (jy + 0.04) / 2, 0.2, Math.max(0.02, (jy - 0.02) / 2), 0, 0, Math.PI * 2);
+  ctx.fillStyle = C.mouth; ctx.fill();
+  // lengua rosada
+  if (open > 0.15){ ctx.beginPath(); ctx.ellipse(0, jy - 0.02, 0.12, 0.05 * open + 0.01, 0, Math.PI, 0); ctx.fillStyle = C.pink; ctx.fill(); }
+  // dientes de abajo
+  ctx.fillStyle = C.teeth;
+  for (let i = -2; i <= 2; i++) roundRect(i * 0.065 - 0.028, jy - 0.06, 0.056, 0.06, 0.012);
+  // puntos neón en la mandíbula
+  ctx.fillStyle = C.neon; glow(C.neon, 8);
+  for (let i = -2; i <= 2; i++){ ctx.beginPath(); ctx.arc(i * 0.07, jy + 0.08, 0.012, 0, 7); ctx.fill(); }
+  ctx.shadowBlur = 0;
+
+  // cabeza
+  const g = ctx.createLinearGradient(-0.45, 0, 0.45, 0);
+  g.addColorStop(0, C.blueDeep); g.addColorStop(0.35, C.blue); g.addColorStop(0.5, C.blueHi); g.addColorStop(0.65, C.blue); g.addColorStop(1, C.blueDeep);
+  glow("#4a3cff", 40); ctx.fillStyle = g; ctx.fill(HEAD); ctx.shadowBlur = 0;
+
+  // relieves de la crin en la frente
+  ctx.save(); ctx.clip(HEAD);
+  ctx.strokeStyle = "rgba(190,200,255,.55)"; ctx.lineWidth = 0.03;
+  for (let i = 0; i < 4; i++){
+    const x = -0.18 + i * 0.12, w = Math.sin(t * 2 + i) * 0.015;
+    ctx.beginPath(); ctx.moveTo(x, -1.86); ctx.bezierCurveTo(x + 0.08 + w, -1.7, x - 0.06 + w, -1.6, x + 0.03, -1.45); ctx.stroke();
+  }
+  ctx.restore();
+
+  // dientes de arriba (asoman bajo el labio)
+  ctx.fillStyle = C.teeth;
+  for (let i = -2; i <= 2; i++) roundRect(i * 0.065 - 0.028, 0.02, 0.056, 0.065 * Math.min(1, open * 3 + 0.3), 0.012);
+
+  // ojos (almendra con contorno neón, como en las máscaras)
+  for (const s of [-1, 1]){
+    ctx.save(); ctx.scale(s, 1);
+    const blink = (Math.sin(t * 0.9 + s * 0.3) > 0.985) ? 0.15 : 1;
+    ctx.beginPath(); ctx.ellipse(0.27, -1.28, 0.095, 0.05 * blink, -0.35, 0, Math.PI * 2);
+    ctx.fillStyle = "#0a0636"; ctx.fill();
+    glow(C.neon, 14); ctx.strokeStyle = C.neon; ctx.lineWidth = 0.026; ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0.26, -1.29, 0.025, 0.025 * blink, 0, 0, 7); ctx.fillStyle = C.neon; ctx.fill();
+    // ceja
+    ctx.beginPath(); ctx.moveTo(0.16, -1.42); ctx.quadraticCurveTo(0.28, -1.48, 0.38, -1.38); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.shadowBlur = 0;
+
+  // decoración neón: líneas de puntos, rayitas y zigzags
+  ctx.fillStyle = C.neon; ctx.strokeStyle = C.neon; glow(C.neon, 10);
+  for (const s of [-1, 1]){
+    // puntos desde el ojo hacia el hocico
+    for (let i = 0; i < 9; i++){
+      const k = i / 8, x = s * (0.3 - k * 0.12), y = -1.15 + k * 0.85;
+      ctx.beginPath(); ctx.arc(x, y, 0.016, 0, 7); ctx.fill();
+    }
+    // zigzag en la mejilla
+    ctx.lineWidth = 0.024; ctx.beginPath();
+    for (let i = 0; i <= 6; i++){
+      const x = s * (0.08 + i * 0.03), y = -0.95 + (i % 2 ? -0.05 : 0.05) + i * 0.04;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+    // rayitas
+    for (let i = 0; i < 3; i++){
+      ctx.beginPath(); ctx.moveTo(s * 0.06, -0.62 + i * 0.1); ctx.lineTo(s * 0.17, -0.58 + i * 0.1); ctx.stroke();
+    }
+  }
+  // puntos al centro de la frente
+  for (let i = 0; i < 5; i++){ ctx.beginPath(); ctx.arc(0, -1.62 + i * 0.1, 0.017, 0, 7); ctx.fill(); }
+
+  // fosas nasales (contorno neón)
+  glow(C.neon, 12); ctx.strokeStyle = C.neon; ctx.lineWidth = 0.022; ctx.fillStyle = "#0a0636";
+  for (const s of [-1, 1]){ ctx.beginPath(); ctx.ellipse(s * 0.14, -0.17, 0.035, 0.05 + open * 0.015, s * 0.4, 0, 7); ctx.fill(); ctx.stroke(); }
+  ctx.shadowBlur = 0;
+}
+
+function roundRect(x, y, w, h, r){ ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); }
+
+// ---------- Animación ----------
+const easeOutBack = x => { const c1 = 1.9, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+
+function drawFace(face, now){
+  const { x, y, size, angle, open } = face;
+  const t = now / 1000;
+  const talking = open > 0.16;
+  if (talking) lastTalk = now;
+  const target = (now - lastTalk < 1400) ? 1 : 0;
+  presence += (target - presence) * (target ? 0.12 : 0.08);
+  jaw += (Math.min(1, Math.max(0, (open - 0.05) / 0.5)) - jaw) * 0.5;
+
+  // luz negra: el ambiente se tiñe de azul UV cuando aparece la yegua
+  if (presence > 0.01){
+    ctx.save(); ctx.globalCompositeOperation = "multiply";
+    ctx.fillStyle = `rgba(70,40,255,${0.55 * presence})`; ctx.fillRect(0, 0, W, H); ctx.restore();
+  }
+  if (presence < 0.01) return;
+
+  // chispas que salen de la boca
+  if (target && Math.random() < 0.7) sparks.push({ x, y, vx: (Math.random() - .5) * 6, vy: -3 - Math.random() * 6, life: 1, c: Math.random() < .7 ? C.neon : C.pink });
+
+  const p = Math.min(1, presence);
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(angle); ctx.scale(size, size);
+  // sale desde la boca hacia arriba: recorte que sube + escala elástica
+  ctx.beginPath(); ctx.rect(-2, 0.7, 4, -(0.7 + p * 2.4)); ctx.clip();
+  const s = 0.25 + 0.75 * easeOutBack(p);
+  ctx.scale(s, s);
+  drawMare(jaw, t);
+  ctx.restore();
+}
+
+function drawSparks(){
+  for (let i = sparks.length - 1; i >= 0; i--){
+    const s = sparks[i]; s.x += s.vx; s.y += s.vy; s.vy += 0.15; s.life -= 0.03;
+    if (s.life <= 0){ sparks.splice(i, 1); continue; }
+    ctx.globalAlpha = s.life; ctx.fillStyle = s.c; glow(s.c, 12);
+    ctx.beginPath(); ctx.arc(s.x, s.y, 5 * s.life + 1, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+}
+
+// ---------- Cámara + detección ----------
+function cover(){ const vw = video.videoWidth, vh = video.videoHeight, sc = Math.max(W / vw, H / vh); return { vw, vh, sc, dx: (W - vw * sc) / 2, dy: (H - vh * sc) / 2 }; }
+
+function faceFromResult(res, m){
+  if (!res.faceLandmarks?.length) return null;
+  const L = res.faceLandmarks[0];
+  const P = i => ({ x: m.dx + (1 - L[i].x) * m.vw * m.sc, y: m.dy + L[i].y * m.vh * m.sc }); // espejo
+  const lip = P(13), a = P(234), b = P(454), e1 = P(33), e2 = P(263);
+  let dx = e2.x - e1.x, dy = e2.y - e1.y; if (dx < 0){ dx = -dx; dy = -dy; }
+  const bs = res.faceBlendshapes?.[0]?.categories.find(c => c.categoryName === "jawOpen");
+  return { x: lip.x, y: lip.y, size: Math.hypot(b.x - a.x, b.y - a.y) * 0.9, angle: Math.atan2(dy, dx), open: bs ? bs.score : 0 };
+}
+
+function demoFace(now){
+  const t = now / 1000, talk = (t % 5) < 3;
+  // fondo de demo
+  const g = ctx.createRadialGradient(W / 2, H * 0.45, 50, W / 2, H / 2, H * 0.7);
+  g.addColorStop(0, "#3a2a9a"); g.addColorStop(1, "#08042a"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#c48a6a"; ctx.beginPath(); ctx.ellipse(W / 2, 620, 175, 235, 0, 0, 7); ctx.fill();
+  const open = talk ? Math.abs(Math.sin(t * 9)) * 0.7 : 0;
+  ctx.fillStyle = "#4a1020"; ctx.beginPath(); ctx.ellipse(W / 2, 735 + open * 15, 50, 6 + open * 35, 0, 0, 7); ctx.fill();
+  return { x: W / 2, y: 728, size: 310, angle: Math.sin(t) * 0.08, open };
+}
+
+let lastVT = -1, lastFace = null;
+function loop(now){
+  if (demo){
+    const f = demoFace(now); drawFace(f, now);
+  } else if (video.readyState >= 2){
+    const m = cover();
+    ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);
+    ctx.drawImage(video, W - m.dx - m.vw * m.sc, m.dy, m.vw * m.sc, m.vh * m.sc); ctx.restore();
+    if (landmarker && video.currentTime !== lastVT){
+      lastVT = video.currentTime;
+      lastFace = faceFromResult(landmarker.detectForVideo(video, now), m);
+    }
+    if (lastFace) drawFace(lastFace, now);
+    else presence *= 0.9;
+  }
+  drawSparks();
+  requestAnimationFrame(loop);
+}
+
+async function start(){
+  requestAnimationFrame(loop);
+  if (demo){ msg.hidden = true; return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true });
+  } catch (e) {
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); }
+    catch (e2) { msg.textContent = "No se pudo abrir la cámara. Revisa los permisos del navegador o usa “Ver demo sin cámara”."; return; }
+  }
+  video.srcObject = stream; await video.play();
+  msg.textContent = "Cargando detector de cara…";
+  try {
+    const files = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    landmarker = await FaceLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", delegate: "GPU" },
+      runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true
+    });
+    msg.hidden = true; document.getElementById("rec").disabled = false;
+  } catch (e) { msg.textContent = "No se pudo cargar el detector (¿sin internet?)."; console.error(e); }
+}
+
+document.getElementById("demo").onclick = () => {
+  demo = true; msg.hidden = true; document.getElementById("rec").disabled = false;
+  stream?.getVideoTracks().forEach(t => t.stop());
+};
+
+// ---------- Grabación (para subir a Instagram) ----------
+let rec = null, chunks = [];
+document.getElementById("rec").onclick = (ev) => {
+  const btn = ev.currentTarget;
+  if (rec){ rec.stop(); return; }
+  const out = cv.captureStream(30);
+  stream?.getAudioTracks().forEach(t => out.addTrack(t));
+  const type = ["video/mp4;codecs=avc1,mp4a", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  rec = new MediaRecorder(out, type ? { mimeType: type, videoBitsPerSecond: 6e6 } : {});
+  chunks = []; rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = () => {
+    const blob = new Blob(chunks, { type: rec.mimeType }); const ext = rec.mimeType.includes("mp4") ? "mp4" : "webm";
+    const a = document.createElement("a"); a.className = "dl"; a.href = URL.createObjectURL(blob);
+    a.download = `yegua-yegua-${Date.now()}.${ext}`; a.textContent = `⬇ Descargar video (.${ext})`;
+    const o = document.getElementById("out"); o.replaceChildren(a); a.click();
+    rec = null; btn.classList.remove("on"); btn.textContent = "● Grabar video";
+  };
+  rec.start(); btn.classList.add("on"); btn.textContent = "■ Detener";
+};
+
+start();
+</script>
+</body>
+</html>
